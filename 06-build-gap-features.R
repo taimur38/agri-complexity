@@ -70,16 +70,32 @@ write_parquet(long, "generated/country_aez_gap_long.parquet")
 message("Wrote zone × crop gap long: ", nrow(long), " rows")
 
 # ── Wide rollup per zone ─────────────────────────────────────────────────
-# Production-weighted achievement = Σ actual / Σ (actual + gap) across QGA crops.
+# achievement_ratio is an AREA-SHARE-WEIGHTED MEAN of the per-crop achievement
+# ratios, NOT a ratio of summed tonnages. Each crop's achievement (actual /
+# potential) is computed first, then averaged across the QGA crops grown in the
+# zone, weighting by that crop's harvested-area share:
+#
+#   achievement_ratio(z) = Σ_c area_ha(z,c) · achievement_crop(z,c)
+#                          ───────────────────────────────────────
+#                                  Σ_c area_ha(z,c)
+#
+# This keeps a low-volume but widely-planted crop from being swamped by a single
+# high-tonnage crop. Harvested area comes from GAEZ RES06-HAR (har_long); the
+# weights auto-renormalise to the QGA crops with a valid achievement_crop.
+har_area <- read_parquet("generated/country_aez_har_long.parquet") |>
+  select(zone_id, crop, area_ha)
+
 wide <- long |>
+  left_join(har_area, by = c("zone_id", "crop")) |>
+  filter(!is.na(achievement_crop), !is.na(area_ha), area_ha > 0) |>
   group_by(zone_id) |>
   summarise(
     sum_actual_1000t    = sum(actual_1000t, na.rm = TRUE),
     sum_gap_1000t       = sum(gap_1000t, na.rm = TRUE),
     sum_potential_1000t = sum_actual_1000t + sum_gap_1000t,
-    achievement_ratio   = ifelse(sum_potential_1000t > 0,
-                                 sum_actual_1000t / sum_potential_1000t,
-                                 NA_real_),
+    achievement_ratio   = sum(area_ha * achievement_crop) / sum(area_ha),
+    n_crops             = n_distinct(crop),
+    sum_area_ha         = sum(area_ha),
     .groups = "drop"
   ) |>
   left_join(zones, by = "zone_id")
